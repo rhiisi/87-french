@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>法语训练终端 // Rusty Lake Edition</title>
+    <style>
+        :root { --primary-color: #0f0; --bg-color: #000; }
+        body { background: var(--bg-color); color: var(--primary-color); font-family: 'Courier New', monospace; margin: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; overflow: hidden; transition: color 0.3s, border-color 0.3s; }
+        
+        #narrative-box { width: 500px; height: 1.5em; margin-bottom: 10px; color: var(--primary-color); text-align: center; font-style: italic; font-size: 0.9em; display: none; transition: color 0.3s; }
+        #stats-panel { width: 500px; display: flex; justify-content: space-between; background: rgba(0, 0, 0, 0.4); border: 1px solid currentColor; padding: 10px 20px; margin-bottom: 20px; font-size: 0.8em; color: rgba(255, 255, 255, 0.5); backdrop-filter: blur(2px); }
+        
+        .terminal { border: 1px solid var(--primary-color); padding: 40px; box-shadow: 0 0 15px var(--primary-color); width: 600px; text-align: center; transition: all 0.1s ease; }
+        .hidden { display: none; }
+        
+        #init-view { text-align: left; }
+        .cursor { display: inline-block; width: 10px; height: 20px; background: currentColor; animation: blink 1s step-end infinite; }
+        @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+        
+        .shake-intense { animation: gl 0.05s linear infinite; }
+        @keyframes gl { 0% { transform: translate(8px, 0) skewX(-1deg); } 50% { transform: translate(-8px, 0) skewX(1deg); } 100% { transform: translate(0, 0); } }
+        
+        #progress-container { width: 100%; height: 6px; background: #222; margin-bottom: 20px; }
+        #progress-bar { width: 100%; height: 100%; background: var(--primary-color); }
+        .timer-animation { animation: countdown 10s cubic-bezier(0.55, 0.055, 0.675, 0.19) forwards; }
+        @keyframes countdown { from { width: 100%; } to { width: 0%; } }
+        
+        input { background: transparent; border: none; border-bottom: 2px solid currentColor; color: currentColor; font-size: 2em; text-align: center; width: 100%; outline: none; }
+    </style>
+    <script src="narrative.js"></script>
+    <script src="verbs_sept.js"></script>
+</head>
+<body>
+
+<div id="narrative-box"></div>
+<div id="stats-panel" class="hidden">
+    <div>总数: <span id="stat-total">0</span></div>
+    <div>正确: <span id="stat-correct">0</span></div>
+    <div>错误: <span id="stat-wrong">0</span></div>
+    <div>正确率: <span id="stat-accuracy">0%</span></div>
+</div>
+
+<div class="terminal" id="term">
+    <div id="init-view">
+        <div style="font-size: 3em; margin-bottom: 20px; text-align: center;">[ > _ ]</div>
+        <div id="boot-seq" style="margin-bottom: 20px; color: #888;">
+            SYSTEM_BOOT... OK<br>MEMORY_CHECK... OK<br>DB_LOADED... OK<br>READY <span class="cursor"></span>
+        </div>
+        <button id="start-btn" style="background:transparent; border:1px solid currentColor; padding:10px 20px; cursor:pointer; color:currentColor; font-family:inherit; width: 100%;">ACTIVATE_TERMINAL</button>
+    </div>
+
+    <div id="game-view" class="hidden">
+        <div id="status-bar">经验值: 0</div>
+        <div id="progress-container"><div id="progress-bar"></div></div>
+        <div id="prompt" style="font-size: 2em; color: #fff;">...</div>
+        <div id="tense" style="margin-bottom: 30px;">---</div>
+        <input type="text" id="ans" autocomplete="off" disabled>
+        <div id="feedback" style="font-size: 1.5em; height: 1.5em; margin-top: 15px;"></div>
+    </div>
+</div>
+
+<script>
+    let current = null, score = 0, timer = null, total = 0, correct = 0, wrong = 0, zeroCount = 0, lastDisplayedScore = -1, audioCtx = null;
+    const colors = ['#0f0', '#f0f', '#0ff', '#ff0', '#f00', '#00f', '#fff']; 
+    const term = document.getElementById("term"), input = document.getElementById("ans"), 
+          progressBar = document.getElementById("progress-bar"), feedbackDiv = document.getElementById("feedback");
+
+    function playSynth(type, freq, duration, gainValue = 0.1) {
+        if (!audioCtx) return;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(freq * (type === 'square' ? 0.5 : 2), audioCtx.currentTime + duration);
+        gain.gain.setValueAtTime(gainValue, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+    }
+
+    function triggerAudio(event) {
+        switch(event) {
+            case 'success': playSynth('square', 440, 0.1, 0.05); setTimeout(() => playSynth('square', 880, 0.2, 0.05), 100); break;
+            case 'error': playSynth('sawtooth', 110, 0.3, 0.08); break;
+            case 'timeout': playSynth('sawtooth', 55, 0.5, 0.1); break;
+            case 'key': playSynth('square', 800, 0.02, 0.02); break;
+            case 'backspace': playSynth('square', 400, 0.01, 0.02); break;
+            case 'cleared': 
+                playSynth('sine', 440, 1.5, 0.1);
+                setTimeout(() => playSynth('sine', 880, 1.5, 0.1), 500);
+                break;
+        }
+    }
+
+    function changeTheme() {
+        const color = colors[Math.floor(Math.random() * colors.length)];
+        document.documentElement.style.setProperty('--primary-color', color);
+    }
+
+    function triggerShake() {
+        term.classList.add('shake-intense');
+        setTimeout(() => term.classList.remove('shake-intense'), 300);
+    }
+
+    function updateStats() {
+        document.getElementById("stat-total").innerText = total;
+        document.getElementById("stat-correct").innerText = correct;
+        document.getElementById("stat-wrong").innerText = wrong;
+        let acc = total === 0 ? 0 : Math.round((correct / total) * 100);
+        document.getElementById("stat-accuracy").innerText = acc + "%";
+    }
+
+    function updateNarrative() {
+        let currentMilestone = Math.floor(score / 100) * 100;
+        const navBox = document.getElementById("narrative-box");
+        if (currentMilestone > 0 && typeof narrativeFragments !== 'undefined' && narrativeFragments[currentMilestone]) {
+            navBox.innerText = narrativeFragments[currentMilestone];
+            navBox.style.display = "block";
+            lastDisplayedScore = currentMilestone;
+        } else {
+            navBox.style.display = "none";
+        }
+    }
+
+    function next() {
+        if (zeroCount >= 2) return;
+        changeTheme(); 
+        feedbackDiv.innerText = "";
+        
+       // --- 修改开始：从 verbDatabase 中随机获取动词 ---
+        // 获取所有动词原形名称 (如 "ALLER", "ÊTRE" 等)
+        const verbNames = Object.keys(verbDatabase);
+        const randomVerbName = verbNames[Math.floor(Math.random() * verbNames.length)];
+        
+        // 获取对应动词的变位数组并随机抽取一个题目
+        const conjugationList = verbDatabase[randomVerbName];
+        current = conjugationList[Math.floor(Math.random() * conjugationList.length)];
+        
+        // 更新显示：包含代词 + 动词原形
+        document.getElementById("prompt").innerText = current.p + " → " + randomVerbName;
+        // --- 修改结束 ---
+
+        document.getElementById("tense").innerText = current.t;
+        input.value = ""; 
+        input.disabled = false; 
+        input.focus();
+        
+        progressBar.style.animation = 'none';
+        void progressBar.offsetWidth; 
+        progressBar.style.animation = null;
+        progressBar.classList.add("timer-animation");
+        
+        timer = setTimeout(() => {
+            input.disabled = true;
+            total++; wrong++; score = Math.max(0, score - 50);
+            document.getElementById("status-bar").innerText = "经验值: " + score;
+            feedbackDiv.innerText = "超时 - 答案: " + current.a;
+            triggerAudio('timeout');
+            updateNarrative(); updateStats(); triggerShake();
+            if (score === 0) { 
+                zeroCount++; 
+                if (zeroCount >= 2) { 
+                    // 这里保持统计面板显示，只更新游戏视窗
+                    document.getElementById("game-view").innerHTML = `
+                        <h1 style="color:red;">SYSTEM_FAILURE</h1>
+                        <button onclick="location.reload()" style="background:transparent; border:1px solid #f00; padding:10px 20px; color:#f00; cursor:pointer; font-family:inherit;">REBOOT</button>
+                    `;
+                    return; 
+                } 
+            }
+            setTimeout(next, 1500); 
+        }, 10000);
+    }
+
+    document.getElementById("start-btn").addEventListener('click', function() {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        document.getElementById("init-view").classList.add("hidden");
+        document.getElementById("game-view").classList.remove("hidden");
+        document.getElementById("stats-panel").classList.remove("hidden");
+        next();
+    });
+
+    input.onkeydown = (e) => {
+        if (!input.disabled && e.key.length === 1) triggerAudio('key');
+        if (!input.disabled && (e.key === 'Backspace' || e.key === 'Delete')) playSynth('square', 400, 0.01, 0.02);
+
+        if (e.key === "Enter" && !input.disabled) {
+            clearTimeout(timer); input.disabled = true; total++;
+            if (input.value.toLowerCase().trim() === current.a) {
+                score += 100; correct++; feedbackDiv.innerText = "正确!"; 
+                
+                if (score >= 5000) {
+                    document.getElementById("narrative-box").style.display = "none";
+                    document.getElementById("game-view").innerHTML = `
+                        <h1 style="color:#0f0;">SYSTEM_CLEARED</h1>
+                        <div style="margin-top: 30px; line-height: 1.6; color: #fff;">
+                            "数据流已对齐... 你找回了所有的碎片。<br>
+                            Rusty Lake 不再需要你的服役了。"
+                        </div>
+                    `;
+                    triggerAudio('cleared');
+                    return;
+                }
+
+                triggerAudio('success'); updateNarrative(); triggerShake(); setTimeout(next, 200); 
+            } else {
+                score = Math.max(0, score - 50); wrong++; feedbackDiv.innerText = "错误 - 答案: " + current.a; 
+                triggerAudio('error'); updateNarrative(); triggerShake();
+                if (score === 0) { 
+                    zeroCount++; 
+                    if (zeroCount >= 2) { 
+                        document.getElementById("game-view").innerHTML = `
+                            <h1 style="color:red;">SYSTEM_FAILURE</h1>
+                            <button onclick="location.reload()" style="background:transparent; border:1px solid #f00; padding:10px 20px; color:#f00; cursor:pointer; font-family:inherit;">REBOOT</button>
+                        `;
+                        return; 
+                    } 
+                }
+                setTimeout(next, 1500);
+            }
+            updateStats();
+            document.getElementById("status-bar").innerText = "经验值: " + score;
+        }
+    };
+</script>
+</body>
+</html>
